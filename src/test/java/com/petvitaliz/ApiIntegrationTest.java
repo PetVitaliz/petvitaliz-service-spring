@@ -5,6 +5,7 @@ import com.petvitaliz.controller.AuthController;
 import com.petvitaliz.entity.Admin;
 import com.petvitaliz.entity.Appointment;
 import com.petvitaliz.entity.Employee;
+import com.petvitaliz.entity.Pet;
 import com.petvitaliz.entity.Product;
 import com.petvitaliz.enums.AppointmentStatus;
 import com.petvitaliz.enums.EmployeeSpecialty;
@@ -13,6 +14,7 @@ import com.petvitaliz.repository.AppointmentRepository;
 import com.petvitaliz.repository.EmployeeRepository;
 import com.petvitaliz.repository.PetRepository;
 import com.petvitaliz.repository.ProductRepository;
+import com.petvitaliz.service.AppointmentService;
 import com.petvitaliz.support.MutableClock;
 import com.petvitaliz.web.IdempotencyFilter;
 import jakarta.mail.Session;
@@ -41,8 +43,10 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
@@ -51,6 +55,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -92,6 +97,9 @@ class ApiIntegrationTest {
     private static final String PASSWORD = "secret123";
     private static final String CORPORATE_DOMAIN = "@petvitalizfuncionario.com";
     private static final AtomicInteger SEQUENCE = new AtomicInteger(100);
+
+    @Autowired
+    private AppointmentService appointmentService;
 
     @Autowired
     private MockMvc mockMvc;
@@ -312,21 +320,21 @@ class ApiIntegrationTest {
         mockMvc.perform(get(detailsPath).cookie(login("/user/login/funcionario", colleague.getEmail())))
                 .andExpect(status().isNotFound());
 
-        mockMvc.perform(putJson(statusPath, Map.of("novoStatus", "em_andamento")).cookie(employee))
-                .andExpect(status().isBadRequest());
-
         clock.set(TODAY.atTime(15, 5));
         mockMvc.perform(get("/funcionario/consultas").cookie(employee))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.consultas[0].status").value("em_andamento"))
-                .andExpect(jsonPath("$.consultas[0].pet.especie").value("cachorro"));
-        mockMvc.perform(putJson(statusPath, Map.of("novoStatus", "finalizado")).cookie(employee))
-                .andExpect(status().isBadRequest());
+                .andExpect(jsonPath("$.consultas[0].pet.especie").value("cachorro"))
+                .andExpect(jsonPath("$.consultas[0].pet.sexo").exists())
+                .andExpect(jsonPath("$.consultas[0].pet.data_nascimento").exists())
+                .andExpect(jsonPath("$.consultas[0].pet.usuario.telefone").exists());
 
-        clock.set(TODAY.atTime(16, 2));
+        clock.set(TODAY.atTime(15, 40));
         mockMvc.perform(putJson(statusPath, Map.of("novoStatus", "finalizado")).cookie(employee))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.mensagem").value("Status atualizado com sucesso"));
+        mockMvc.perform(putJson(statusPath, Map.of("novoStatus", "finalizado")).cookie(employee))
+                .andExpect(status().isBadRequest());
         mockMvc.perform(putJson(statusPath, Map.of("novoStatus", "em_andamento")).cookie(employee))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(delete("/user/agendamento/cancelar/" + appointment.getId()).cookie(owner))
@@ -818,6 +826,161 @@ class ApiIntegrationTest {
         mockMvc.perform(get("/adm/consultas").cookie(admin))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.consultas[*].data_consulta", hasItem(laterDate + "T00:00:00.000Z")));
+    }
+
+    @Test
+    void employeeAnticipatesCancelsAndReschedulesWithTheMedicalRecord() throws Exception {
+        Employee veterinarian = createEmployee(EmployeeSpecialty.VETERINARIAN);
+        Cookie owner = loginNewUser();
+        int petId = createPet(owner);
+        Cookie employee = login("/user/login/funcionario", veterinarian.getEmail());
+
+        Appointment early = savedAppointment(petId, veterinarian, TODAY.plusDays(2), "10:00");
+        String earlyBase = "/funcionario/consultas/" + early.getId();
+        mockMvc.perform(putJson("/funcionario/consultas/atualizar/" + early.getId(),
+                        Map.of("novoStatus", "em_andamento")).cookie(employee))
+                .andExpect(status().isOk());
+        Appointment moved = appointmentRepository.findById(early.getId()).orElseThrow();
+        assertThat(moved.getAppointmentDate()).isEqualTo(TODAY);
+        assertThat(moved.getStartTime()).isEqualTo("14:00");
+        assertThat(moved.getEndTime()).isEqualTo("15:00");
+        assertThat(moved.getStatus()).isEqualTo(AppointmentStatus.IN_PROGRESS);
+
+        mockMvc.perform(postJson(earlyBase + "/prontuario/ocorrencias",
+                        Map.of("tipo", "antecipada", "motivo", "Tutor chegou cedo", "detalhe", "Iniciada às 14:00"))
+                        .cookie(employee))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.prontuario.antecipada_de").value(TODAY.plusDays(2) + " 10:00"))
+                .andExpect(jsonPath("$.prontuario.ocorrencias[0].tipo").value("antecipada"))
+                .andExpect(jsonPath("$.prontuario.ocorrencias[0].por").value("Ana Lima"));
+        mockMvc.perform(postJson(earlyBase + "/prontuario/ocorrencias",
+                        Map.of("tipo", "antecipada", "motivo", "abc")).cookie(employee))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(postJson(earlyBase + "/prontuario/ocorrencias",
+                        Map.of("tipo", "outra", "motivo", "Motivo qualquer")).cookie(employee))
+                .andExpect(status().isBadRequest());
+
+        Map<String, Object> notes = new LinkedHashMap<>();
+        notes.put("peso", "12.5");
+        notes.put("temperatura", "38.6");
+        notes.put("queixa", "Coceira");
+        notes.put("exame", "Pele irritada");
+        notes.put("diagnostico", "Dermatite");
+        notes.put("procedimentos", "Limpeza");
+        notes.put("prescricao", "Pomada 2x ao dia");
+        notes.put("observacoes", "Retorno em 15 dias");
+        mockMvc.perform(putJson(earlyBase + "/prontuario", notes).cookie(employee))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prontuario.diagnostico").value("Dermatite"))
+                .andExpect(jsonPath("$.prontuario.veterinario").value("Ana Lima"))
+                .andExpect(jsonPath("$.prontuario.ocorrencias", hasSize(1)));
+
+        clock.set(TODAY.atTime(14, 30));
+        mockMvc.perform(putJson("/funcionario/consultas/atualizar/" + early.getId(),
+                        Map.of("novoStatus", "finalizado")).cookie(employee))
+                .andExpect(status().isOk());
+
+        Employee colleague = createEmployee(EmployeeSpecialty.VETERINARIAN);
+        Cookie colleagueCookie = login("/user/login/funcionario", colleague.getEmail());
+        mockMvc.perform(get(earlyBase + "/prontuario").cookie(colleagueCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prontuario.exame").value("Pele irritada"));
+        mockMvc.perform(putJson(earlyBase + "/prontuario", notes).cookie(colleagueCookie))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/funcionario/prontuarios").cookie(colleagueCookie))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prontuarios[?(@.id_consulta == " + early.getId() + ")]").exists());
+
+        mockMvc.perform(get("/user/prontuarios").cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prontuarios", hasSize(1)))
+                .andExpect(jsonPath("$.prontuarios[0].id_pet").value(petId))
+                .andExpect(jsonPath("$.prontuarios[0].prescricao").value("Pomada 2x ao dia"))
+                .andExpect(jsonPath("$.prontuarios[0].exame").doesNotExist());
+        mockMvc.perform(get("/user/prontuarios").cookie(loginNewUser()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prontuarios", hasSize(0)));
+
+        Appointment toCancel = savedAppointment(petId, veterinarian, TODAY.plusDays(1), "09:00");
+        int workloadBefore = workloadOf(veterinarian);
+        mockMvc.perform(putJson("/funcionario/consultas/atualizar/" + toCancel.getId(),
+                        Map.of("novoStatus", "cancelado")).cookie(employee))
+                .andExpect(status().isOk());
+        assertThat(appointmentRepository.findById(toCancel.getId()).orElseThrow().getStatus())
+                .isEqualTo(AppointmentStatus.CANCELLED);
+        assertThat(workloadOf(veterinarian)).isGreaterThanOrEqualTo(workloadBefore);
+        mockMvc.perform(putJson("/funcionario/consultas/atualizar/" + toCancel.getId(),
+                        Map.of("novoStatus", "em_andamento")).cookie(employee))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(delete("/user/agendamento/cancelar/" + toCancel.getId()).cookie(owner))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/agendamento/horarios").param("servico", "veterinario")
+                        .param("data", TODAY.plusDays(1).toString()).cookie(owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.indisponiveis", not(hasItem("09:00"))));
+
+        Appointment toMove = savedAppointment(petId, veterinarian, TODAY.plusDays(3), "11:00");
+        String movePath = "/funcionario/consultas/" + toMove.getId() + "/reagendar";
+        Map<String, Object> move = new LinkedHashMap<>();
+        move.put("data_consulta", TODAY.plusDays(4).toString());
+        move.put("hora_inicio", "16:30");
+        move.put("motivo", "Tutor pediu outro dia");
+        mockMvc.perform(putJson(movePath, move).cookie(employee))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.consulta.hora_inicio").value("16:30"))
+                .andExpect(jsonPath("$.consulta.hora_fim").value("17:30"));
+        Appointment rescheduled = appointmentRepository.findById(toMove.getId()).orElseThrow();
+        assertThat(rescheduled.getAppointmentDate()).isEqualTo(TODAY.plusDays(4));
+        assertThat(rescheduled.getStatus()).isEqualTo(AppointmentStatus.WAITING);
+        mockMvc.perform(get("/funcionario/consultas/" + toMove.getId() + "/prontuario").cookie(employee))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.prontuario.ocorrencias[0].tipo").value("reagendada"))
+                .andExpect(jsonPath("$.prontuario.ocorrencias[0].motivo").value("Tutor pediu outro dia"));
+        mockMvc.perform(putJson(movePath, move).cookie(employee))
+                .andExpect(status().isBadRequest());
+        move.put("motivo", "curto");
+        move.put("data_consulta", TODAY.minusDays(1).toString());
+        mockMvc.perform(putJson(movePath, move).cookie(employee))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void overdueAppointmentsAreCancelled() throws Exception {
+        Employee groomer = createEmployee(EmployeeSpecialty.GROOMER);
+        Pet pet = petRepository.getReferenceById(createPet(loginNewUser()));
+        Appointment yesterday = new Appointment();
+        yesterday.setPet(pet);
+        yesterday.setEmployee(groomer);
+        yesterday.setAppointmentDate(TODAY.minusDays(1));
+        yesterday.setStartTime("10:00");
+        yesterday.setEndTime("11:00");
+        yesterday.setStatus(AppointmentStatus.WAITING);
+        Appointment today = new Appointment();
+        today.setPet(pet);
+        today.setEmployee(groomer);
+        today.setAppointmentDate(TODAY);
+        today.setStartTime("18:00");
+        today.setEndTime("19:00");
+        today.setStatus(AppointmentStatus.WAITING);
+        appointmentRepository.saveAll(List.of(yesterday, today));
+
+        appointmentService.cancelOverdue();
+
+        assertThat(appointmentRepository.findById(yesterday.getId()).orElseThrow().getStatus())
+                .isEqualTo(AppointmentStatus.CANCELLED);
+        assertThat(appointmentRepository.findById(today.getId()).orElseThrow().getStatus())
+                .isEqualTo(AppointmentStatus.WAITING);
+    }
+
+    private Appointment savedAppointment(int petId, Employee employee, LocalDate date, String startTime) {
+        Appointment appointment = new Appointment();
+        appointment.setPet(petRepository.getReferenceById(petId));
+        appointment.setEmployee(employee);
+        appointment.setAppointmentDate(date);
+        appointment.setStartTime(startTime);
+        appointment.setEndTime(LocalTime.parse(startTime).plusHours(1).toString());
+        appointment.setStatus(AppointmentStatus.WAITING);
+        return appointmentRepository.save(appointment);
     }
 
     private Cookie loginNewAdmin() throws Exception {

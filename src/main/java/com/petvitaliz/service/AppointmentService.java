@@ -36,6 +36,8 @@ public class AppointmentService {
     private static final String NO_PROFESSIONAL =
             "Nenhum profissional disponivel no momento, desculpe a inconveniencia";
     private static final String SLOT_TAKEN = "Este horrario ja possui uma consulta ativa";
+    private static final List<AppointmentStatus> CLOSED =
+            List.of(AppointmentStatus.FINISHED, AppointmentStatus.CANCELLED);
 
     private final AppointmentRepository appointmentRepository;
     private final EmployeeRepository employeeRepository;
@@ -61,12 +63,11 @@ public class AppointmentService {
 
         Pet pet = petLookup.get().orElseThrow(() -> ApiException.notFound("Pet não encontrado"));
 
-        if (appointmentRepository.existsByPetIdAndAppointmentDateAndStartTimeAndStatusNot(
-                pet.getId(), date, startTime, AppointmentStatus.FINISHED)) {
+        if (appointmentRepository.existsOpenForPetAt(pet.getId(), date, startTime, CLOSED)) {
             throw ApiException.conflict("Seu pet já possui um agendamento neste horário.");
         }
 
-        Employee employee = reserveEmployee(specialty, date, startTime);
+        Employee employee = reserveEmployee(specialty, date, startTime, null);
 
         Appointment appointment = new Appointment();
         appointment.setPet(pet);
@@ -87,7 +88,8 @@ public class AppointmentService {
 
         List<String> unavailable = List.of();
         if (!candidateIds.isEmpty()) {
-            List<Object[]> schedules = appointmentRepository.findSchedulesOfDay(date, candidateIds);
+            List<Object[]> schedules = appointmentRepository.findSchedulesOfDay(
+                    date, candidateIds, AppointmentStatus.CANCELLED);
             unavailable = AppointmentRules.slotsOfDay().stream()
                     .filter(slot -> busyEmployees(schedules, slot, AppointmentRules.endTime(slot)) >= candidateIds.size())
                     .toList();
@@ -140,6 +142,9 @@ public class AppointmentService {
                 .orElseThrow(() -> ApiException.notFound("Consulta não encontrada"));
         AppointmentRules.requireNotFinished(appointment);
         appointment.setStatus(target);
+        if (target == AppointmentStatus.CANCELLED) {
+            employeeRepository.releaseWorkload(appointment.getEmployeeId(), Employee.MAX_WORKLOAD);
+        }
     }
 
     private void remove(Optional<Appointment> found) {
@@ -148,20 +153,61 @@ public class AppointmentService {
         if (appointment.getStatus() == AppointmentStatus.FINISHED) {
             throw ApiException.conflict("Consultas finalizadas não podem ser canceladas");
         }
+        if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
+            throw ApiException.conflict("Esta consulta já foi cancelada");
+        }
 
         appointmentRepository.delete(appointment);
         employeeRepository.releaseWorkload(appointment.getEmployeeId(), Employee.MAX_WORKLOAD);
     }
 
-    private Employee reserveEmployee(EmployeeSpecialty specialty, LocalDate date, String startTime) {
+    @Transactional
+    public void reschedule(Appointment appointment, String dateText, String startTimeText) {
+        AppointmentRules.requireNotFinished(appointment);
+        if (appointment.getStatus() != AppointmentStatus.WAITING) {
+            throw ApiException.badRequest("Só é possível reagendar consultas em espera");
+        }
+        LocalDate date = AppointmentRules.date(dateText);
+        String startTime = AppointmentRules.startTime(startTimeText);
+        AppointmentRules.requireFuture(date, startTime, LocalDateTime.now(clock));
+        if (date.equals(appointment.getAppointmentDate()) && startTime.equals(appointment.getStartTime())) {
+            throw ApiException.badRequest("Escolha um dia ou horário diferente do atual");
+        }
+        if (appointmentRepository.existsOpenForPetAt(appointment.getPetId(), date, startTime, CLOSED)) {
+            throw ApiException.conflict("Seu pet já possui um agendamento neste horário.");
+        }
+
+        String endTime = AppointmentRules.endTime(startTime);
+        Integer currentId = appointment.getEmployeeId();
+        boolean currentIsFree = appointmentRepository.findBusyEmployeeIds(date, startTime, endTime,
+                List.of(currentId), AppointmentStatus.CANCELLED, appointment.getId()).isEmpty();
+        if (!currentIsFree) {
+            Employee replacement = reserveEmployee(
+                    appointment.getEmployee().getSpecialty(), date, startTime, appointment.getId());
+            employeeRepository.releaseWorkload(currentId, Employee.MAX_WORKLOAD);
+            appointment.setEmployee(replacement);
+            appointment.setEmployeeId(replacement.getId());
+        }
+        appointment.setAppointmentDate(date);
+        appointment.setStartTime(startTime);
+        appointment.setEndTime(endTime);
+    }
+
+    @Transactional
+    public void cancelOverdue() {
+        appointmentRepository.cancelOpenBefore(LocalDate.now(clock),
+                List.of(AppointmentStatus.WAITING, AppointmentStatus.IN_PROGRESS), AppointmentStatus.CANCELLED);
+    }
+
+    private Employee reserveEmployee(EmployeeSpecialty specialty, LocalDate date, String startTime, Integer ignoredId) {
         List<Integer> candidateIds = availableEmployeeIds(specialty);
         if (candidateIds.isEmpty()) {
             throw ApiException.notFound(NO_PROFESSIONAL);
         }
 
         String endTime = AppointmentRules.endTime(startTime);
-        Set<Integer> busyIds = new HashSet<>(
-                appointmentRepository.findBusyEmployeeIds(date, startTime, endTime, candidateIds));
+        Set<Integer> busyIds = new HashSet<>(appointmentRepository.findBusyEmployeeIds(
+                date, startTime, endTime, candidateIds, AppointmentStatus.CANCELLED, ignoredId));
         List<Integer> freeIds = candidateIds.stream().filter(id -> !busyIds.contains(id)).toList();
         if (freeIds.isEmpty()) {
             throw ApiException.conflict(SLOT_TAKEN);
@@ -171,7 +217,8 @@ public class AppointmentService {
         Employee employee = employeeRepository.findByIdForUpdate(chosenId)
                 .orElseThrow(() -> ApiException.notFound(NO_PROFESSIONAL));
 
-        if (!appointmentRepository.findBusyEmployeeIds(date, startTime, endTime, List.of(chosenId)).isEmpty()) {
+        if (!appointmentRepository.findBusyEmployeeIds(date, startTime, endTime, List.of(chosenId),
+                AppointmentStatus.CANCELLED, ignoredId).isEmpty()) {
             throw ApiException.conflict(SLOT_TAKEN);
         }
         if (employeeRepository.reserveWorkload(chosenId) == 0) {

@@ -111,6 +111,7 @@ Erros seguem o formato `{"mensagem": "..."}`. Uma requisição sem login devolve
 | GET | `/agendamento/horarios?servico=veterinario&data=AAAA-MM-DD` | Horários sem profissional livre no dia |
 | GET | `/consultas` | Lista as consultas |
 | DELETE | `/user/agendamento/cancelar/{id}` | Cancela consulta |
+| GET | `/user/prontuarios` | Prontuários dos pets do usuário (sem o exame físico) |
 
 ### Funcionário
 | Método | Rota | Descrição |
@@ -118,7 +119,12 @@ Erros seguem o formato `{"mensagem": "..."}`. Uma requisição sem login devolve
 | GET | `/funcionario` | Resumo e consultas do dia |
 | GET | `/funcionario/consultas` | Todas as consultas do funcionário |
 | GET | `/funcionario/consultas/{id}` | Detalhes de uma consulta |
-| PUT | `/funcionario/consultas/atualizar/{id}` | Muda o status (`em_andamento` ou `finalizado`) |
+| PUT | `/funcionario/consultas/atualizar/{id}` | Muda o status (`em_andamento`, `finalizado` ou `cancelado`) |
+| PUT | `/funcionario/consultas/{id}/reagendar` | Muda dia e horário (`data_consulta`, `hora_inicio`, `motivo`) |
+| GET | `/funcionario/prontuarios` | Todos os prontuários |
+| GET | `/funcionario/consultas/{id}/prontuario` | Prontuário de uma consulta |
+| PUT | `/funcionario/consultas/{id}/prontuario` | Salva as anotações da própria consulta |
+| POST | `/funcionario/consultas/{id}/prontuario/ocorrencias` | Registra antecipação, reagendamento ou cancelamento com motivo |
 | POST | `/funcionario/bater-ponto` | Restaura a carga diária (8 consultas) |
 | GET | `/funcionario/perfil-dados` | Dados do perfil |
 | PUT | `/funcionario/perfil-dados/atualizar` | Atualiza o perfil |
@@ -160,8 +166,19 @@ Exemplos prontos para o HTTP Client do IntelliJ estão em `requests/user.http`, 
 - O profissional é sorteado entre os livres naquele horário. Cada um atende até 8 consultas por dia.
 - Um profissional fica ocupado durante toda a consulta, então uma consulta às 8:00 também bloqueia 7:30 e 8:30 para ele.
 - `GET /agendamento/horarios` devolve `profissionais` (quantos podem atender) e `indisponiveis` (horários, de 30 em 30 minutos, em que todos estão ocupados).
-- Uma consulta só pode ser iniciada a partir do horário marcado e finalizada até 10 minutos depois do fim.
-- Consultas finalizadas não podem ser canceladas. Ao cancelar, a carga do profissional é devolvida.
+- Uma consulta em espera pode ser iniciada antes do horário (antecipada): ela passa para o dia e a hora reais, e o horário original fica no prontuário (`antecipada_de`).
+- Uma consulta em andamento pode ser finalizada a qualquer momento até 10 minutos depois do fim. Em espera, só depois do fim.
+- O funcionário pode cancelar (`cancelado`) ou reagendar as próprias consultas em espera. No reagendamento, o mesmo profissional é mantido se estiver livre; senão, outro da mesma especialidade assume.
+- Consultas canceladas continuam no histórico, não ocupam horário e devolvem a carga do profissional.
+- Consultas de dias anteriores que não foram finalizadas viram `cancelado` (ao iniciar a API e todo dia às 00:05).
+- Consultas finalizadas ou canceladas não podem mudar de status.
+
+## Prontuário
+
+- Cada consulta tem no máximo um prontuário: peso, temperatura, queixa, exame físico, diagnóstico, procedimentos, prescrição, observações e as ocorrências (antecipada, reagendada, cancelada) com motivo, data e quem registrou.
+- Só o profissional da consulta edita o prontuário dela; qualquer funcionário pode consultar.
+- O tutor vê os prontuários dos próprios pets, sem o exame físico.
+- Bancos criados antes do prontuário precisam rodar `sql/prontuario.sql` uma vez.
 
 ## Rate limit
 

@@ -28,11 +28,12 @@ public record AppointmentResponse(
 
     public static AppointmentResponse forEmployeeAgenda(Appointment appointment) {
         Pet pet = appointment.getPet();
-        return of(appointment, PetResponse.withOwner(pet, OwnerResponse.nameOf(pet.getOwner())), null);
+        return of(appointment, PetResponse.withOwner(pet, OwnerResponse.contactOf(pet.getOwner())), null);
     }
 
     public static AppointmentResponse forEmployeeList(Appointment appointment) {
-        return of(appointment, PetSummaryResponse.of(appointment.getPet()), null);
+        Pet pet = appointment.getPet();
+        return of(appointment, PetResponse.withOwner(pet, OwnerResponse.contactOf(pet.getOwner())), null);
     }
 
     public static AppointmentResponse forEmployeeDetails(Appointment appointment) {

@@ -84,18 +84,24 @@ class AppointmentRulesTest {
         assertThat(AppointmentRules.targetStatus("em_andamento")).isEqualTo(AppointmentStatus.IN_PROGRESS);
         assertThat(AppointmentRules.targetStatus("em_endamento")).isEqualTo(AppointmentStatus.IN_PROGRESS);
         assertThat(AppointmentRules.targetStatus("finalizado")).isEqualTo(AppointmentStatus.FINISHED);
+        assertThat(AppointmentRules.targetStatus("cancelado")).isEqualTo(AppointmentStatus.CANCELLED);
         assertThatThrownBy(() -> AppointmentRules.targetStatus("em_espera")).isInstanceOf(ApiException.class);
         assertThatThrownBy(() -> AppointmentRules.targetStatus(null)).isInstanceOf(ApiException.class);
     }
 
     @Test
-    void appointmentCanOnlyStartAfterItsStartTime() {
+    void appointmentCanStartEarlyAndMovesToTheRealTime() {
         Appointment appointment = appointment("14:00", "15:00");
 
-        assertThatThrownBy(() -> AppointmentRules.requireTransitionAllowed(
-                appointment, AppointmentStatus.IN_PROGRESS, DAY.atTime(13, 59))).isInstanceOf(ApiException.class);
         assertThatCode(() -> AppointmentRules.requireTransitionAllowed(
-                appointment, AppointmentStatus.IN_PROGRESS, DAY.atTime(14, 0))).doesNotThrowAnyException();
+                appointment, AppointmentStatus.IN_PROGRESS, DAY.atTime(13, 59))).doesNotThrowAnyException();
+        assertThat(AppointmentRules.startsEarly(appointment, AppointmentStatus.IN_PROGRESS, DAY.atTime(13, 59))).isTrue();
+        assertThat(AppointmentRules.startsEarly(appointment, AppointmentStatus.IN_PROGRESS, DAY.atTime(14, 0))).isFalse();
+
+        AppointmentRules.moveToNow(appointment, DAY.minusDays(1).atTime(9, 17, 45));
+        assertThat(appointment.getAppointmentDate()).isEqualTo(DAY.minusDays(1));
+        assertThat(appointment.getStartTime()).isEqualTo("09:17");
+        assertThat(appointment.getEndTime()).isEqualTo("10:17");
     }
 
     @Test
@@ -108,6 +114,19 @@ class AppointmentRulesTest {
                 appointment, AppointmentStatus.FINISHED, DAY.atTime(15, 10))).doesNotThrowAnyException();
         assertThatThrownBy(() -> AppointmentRules.requireTransitionAllowed(
                 appointment, AppointmentStatus.FINISHED, DAY.atTime(15, 11))).isInstanceOf(ApiException.class);
+
+        appointment.setStatus(AppointmentStatus.IN_PROGRESS);
+        assertThatCode(() -> AppointmentRules.requireTransitionAllowed(
+                appointment, AppointmentStatus.FINISHED, DAY.atTime(14, 30))).doesNotThrowAnyException();
+    }
+
+    @Test
+    void cancelledAppointmentCannotChange() {
+        Appointment appointment = appointment("14:00", "15:00");
+        appointment.setStatus(AppointmentStatus.CANCELLED);
+
+        assertThatThrownBy(() -> AppointmentRules.requireTransitionAllowed(
+                appointment, AppointmentStatus.IN_PROGRESS, DAY.atTime(14, 30))).isInstanceOf(ApiException.class);
     }
 
     @Test

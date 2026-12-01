@@ -10,6 +10,7 @@ import com.petvitaliz.dto.EmployeeResponse;
 import com.petvitaliz.dto.EmployeeSummaryResponse;
 import com.petvitaliz.dto.MonthAppointmentResponse;
 import com.petvitaliz.dto.PatientResponse;
+import com.petvitaliz.dto.RescheduleRequest;
 import com.petvitaliz.entity.Appointment;
 import com.petvitaliz.entity.Employee;
 import com.petvitaliz.enums.AppointmentStatus;
@@ -26,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -39,7 +41,11 @@ public class EmployeeService {
     private final UserRepository userRepository;
     private final PetRepository petRepository;
     private final SubscriptionService subscriptionService;
+    private final AppointmentService appointmentService;
+    private final MedicalRecordService medicalRecordService;
     private final Clock clock;
+
+    private static final DateTimeFormatter BR_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     @Transactional(readOnly = true)
     public EmployeeHomeResponse home(Integer employeeId) {
@@ -79,8 +85,41 @@ public class EmployeeService {
     public void updateAppointmentStatus(Integer employeeId, Integer appointmentId, AppointmentStatusRequest request) {
         AppointmentStatus target = AppointmentRules.targetStatus(request.newStatus());
         Appointment appointment = findAppointment(employeeId, appointmentId);
-        AppointmentRules.requireTransitionAllowed(appointment, target, LocalDateTime.now(clock));
+        LocalDateTime now = LocalDateTime.now(clock);
+        AppointmentRules.requireTransitionAllowed(appointment, target, now);
+        if (AppointmentRules.startsEarly(appointment, target, now)) {
+            String original = appointment.getAppointmentDate() + " " + appointment.getStartTime();
+            AppointmentRules.moveToNow(appointment, now);
+            medicalRecordService.recordAnticipation(appointment, original);
+        }
         appointment.setStatus(target);
+        if (target == AppointmentStatus.CANCELLED) {
+            employeeRepository.releaseWorkload(employeeId, Employee.MAX_WORKLOAD);
+        }
+    }
+
+    @Transactional
+    public AppointmentResponse reschedule(Integer employeeId, Integer appointmentId, RescheduleRequest request) {
+        Appointment appointment = findAppointment(employeeId, appointmentId);
+        String before = describe(appointment);
+        appointmentService.reschedule(appointment, request.date(), request.startTime());
+        medicalRecordService.recordOccurrence(appointment, MedicalRecordService.RESCHEDULED,
+                Texts.trimToEmpty(request.reason()), "De " + before + " para " + describe(appointment),
+                nameOf(find(employeeId)));
+        return AppointmentResponse.forEmployeeDetails(appointment);
+    }
+
+    @Transactional(readOnly = true)
+    public String nameOf(Integer employeeId) {
+        return nameOf(find(employeeId));
+    }
+
+    private static String nameOf(Employee employee) {
+        return Texts.fullName(employee.getFirstName(), employee.getLastName());
+    }
+
+    private static String describe(Appointment appointment) {
+        return appointment.getAppointmentDate().format(BR_DATE) + " às " + appointment.getStartTime();
     }
 
     @Transactional(readOnly = true)
