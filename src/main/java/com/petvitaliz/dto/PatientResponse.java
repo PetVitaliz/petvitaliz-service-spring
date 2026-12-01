@@ -22,7 +22,8 @@ public record PatientResponse(
         @JsonProperty("tutor") String ownerName,
         @JsonProperty("prontuario") String record,
         @JsonProperty("plano") String plan,
-        @JsonProperty("consultasDoMes") List<MonthAppointmentResponse> monthAppointments
+        @JsonProperty("consultasDoMes") List<MonthAppointmentResponse> monthAppointments,
+        @JsonProperty("foto_url") String photoUrl
 ) {
 
     private static final String NO_NOTES =
@@ -48,7 +49,8 @@ public record PatientResponse(
                 Texts.fullName(pet.getOwner().getFirstName(), pet.getOwner().getLastName()),
                 notes == null || notes.isBlank() ? NO_NOTES : notes,
                 plan,
-                monthAppointments);
+                monthAppointments,
+                pet.getPhotoUrl());
     }
 
     static String ageText(Integer storedAge, LocalDate birthDate, LocalDate today) {
