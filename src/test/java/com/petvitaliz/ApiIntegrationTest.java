@@ -14,9 +14,11 @@ import com.petvitaliz.repository.AppointmentRepository;
 import com.petvitaliz.repository.EmployeeRepository;
 import com.petvitaliz.repository.PetRepository;
 import com.petvitaliz.repository.ProductRepository;
+import com.petvitaliz.repository.UserRepository;
 import com.petvitaliz.service.AppointmentService;
 import com.petvitaliz.support.MutableClock;
 import com.petvitaliz.web.IdempotencyFilter;
+import com.petvitaliz.util.Cpf;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.servlet.http.Cookie;
@@ -119,6 +121,8 @@ class ApiIntegrationTest {
     private PetRepository petRepository;
     @Autowired
     private AppointmentRepository appointmentRepository;
+    @Autowired
+    private UserRepository userRepository;
     @MockitoBean
     private JavaMailSender mailSender;
 
@@ -167,6 +171,19 @@ class ApiIntegrationTest {
         mockMvc.perform(postJson("/user/cadastro", signupBody(email)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.mensagem").value("Email já cadastrado"));
+
+        Map<String, Object> sameCpf = signupBody("outro" + email);
+        sameCpf.put("CPF", userRepository.findByEmail(email).orElseThrow().getCpf());
+        mockMvc.perform(postJson("/user/cadastro", sameCpf))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensagem").value("CPF já cadastrado"));
+
+        Map<String, Object> invalidCpf = signupBody("invalido" + email);
+        invalidCpf.put("CPF", "12345678900");
+        mockMvc.perform(postJson("/user/cadastro", invalidCpf))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.mensagem").value("CPF inválido"));
+
         mockMvc.perform(postJson("/user/login", Map.of("email", email, "senha", "wrong-password")))
                 .andExpect(status().isUnauthorized());
 
@@ -1019,7 +1036,7 @@ class ApiIntegrationTest {
         body.put("sobrenome", "Sousa");
         body.put("email", email);
         body.put("senha", PASSWORD);
-        body.put("CPF", String.format("%011d", unique));
+        body.put("CPF", Cpf.withCheckDigits(String.format("%09d", unique)));
         body.put("telefone", String.format("11%09d", unique));
         body.put("genero", "m");
         body.put("data_nascimento", "2000-05-20");

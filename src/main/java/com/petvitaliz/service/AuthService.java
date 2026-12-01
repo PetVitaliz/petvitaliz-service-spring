@@ -18,6 +18,7 @@ import com.petvitaliz.repository.UserRepository;
 import com.petvitaliz.security.JwtClaims;
 import com.petvitaliz.security.JwtService;
 import com.petvitaliz.security.TokenType;
+import com.petvitaliz.util.Cpf;
 import com.petvitaliz.util.DateParser;
 import com.petvitaliz.util.Texts;
 import lombok.RequiredArgsConstructor;
@@ -54,13 +55,16 @@ public class AuthService {
 
     public void signUp(SignupRequest request) {
         String email = Texts.normalizeEmail(request.email());
-        String cpf = request.cpf().trim();
+        String cpf = Cpf.digits(request.cpf());
         String phone = request.phone().trim();
 
         if (userRepository.existsByEmail(email)) {
             throw ApiException.badRequest("Email já cadastrado");
         }
-        if (userRepository.existsByCpf(cpf)) {
+        if (!Cpf.isValid(cpf)) {
+            throw ApiException.badRequest("CPF inválido");
+        }
+        if (userRepository.existsByCpf(cpf) || userRepository.existsByCpf(Cpf.formatted(cpf))) {
             throw ApiException.badRequest("CPF já cadastrado");
         }
         if (userRepository.existsByPhone(phone)) {
