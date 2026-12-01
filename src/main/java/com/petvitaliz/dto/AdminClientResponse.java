@@ -15,7 +15,8 @@ public record AdminClientResponse(
         @JsonProperty("especie") String species,
         String status,
         @JsonProperty("observacoes") String notes,
-        @JsonProperty("plano") String plan
+        @JsonProperty("plano") String plan,
+        @JsonProperty("foto_url") String photoUrl
 ) {
 
     private static final String NO_NOTES = "Nenhuma observação clínica registrada.";
@@ -37,6 +38,7 @@ public record AdminClientResponse(
                 pet.getSpecies().getDisplayName(),
                 inTreatment ? "Em tratamento" : "Ativo",
                 hasNotes ? notes : NO_NOTES,
-                plan);
+                plan,
+                pet.getPhotoUrl());
     }
 }

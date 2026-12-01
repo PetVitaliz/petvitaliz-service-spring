@@ -31,7 +31,8 @@ public record ClientResponse(
             @JsonProperty("sexo") PetSex sex,
             @JsonProperty("peso") Double weight,
             @JsonProperty("data_nascimento") String birthDate,
-            @JsonProperty("plano") String plan
+            @JsonProperty("plano") String plan,
+            @JsonProperty("foto_url") String photoUrl
     ) {
 
         static PetDetails of(Pet pet, String plan) {
@@ -42,7 +43,8 @@ public record ClientResponse(
                     pet.getSex(),
                     pet.getWeight(),
                     DateParser.toIsoMidnight(pet.getBirthDate()),
-                    plan);
+                    plan,
+                    pet.getPhotoUrl());
         }
     }
 
