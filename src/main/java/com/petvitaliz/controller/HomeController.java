@@ -8,6 +8,8 @@ import com.petvitaliz.dto.ProfileUpdateRequest;
 import com.petvitaliz.security.AuthenticatedUser;
 import com.petvitaliz.service.ProductService;
 import com.petvitaliz.service.UserService;
+import com.petvitaliz.service.MedicalRecordService;
+import com.petvitaliz.dto.MedicalRecordResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -29,6 +31,7 @@ public class HomeController {
 
     private final ProductService productService;
     private final UserService userService;
+    private final MedicalRecordService medicalRecordService;
 
     @GetMapping("/")
     public Map<String, Object> publicHome() {
@@ -100,6 +103,11 @@ public class HomeController {
                                    @Valid @RequestBody ContactRequest request) {
         userService.sendContact(user, request);
         return new MessageResponse("Email enviado com sucesso");
+    }
+
+    @GetMapping("/user/prontuarios")
+    public Map<String, List<MedicalRecordResponse>> medicalRecords(@AuthenticationPrincipal AuthenticatedUser user) {
+        return Map.of("prontuarios", medicalRecordService.listForOwner(user.id()));
     }
 
     @GetMapping("/user/buscar/perfil")

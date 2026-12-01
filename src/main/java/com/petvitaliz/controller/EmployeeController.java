@@ -8,13 +8,18 @@ import com.petvitaliz.dto.ClientResponse;
 import com.petvitaliz.dto.EmployeeHomeResponse;
 import com.petvitaliz.dto.EmployeeProfileRequest;
 import com.petvitaliz.dto.EmployeeProfileResponse;
+import com.petvitaliz.dto.MedicalRecordRequest;
+import com.petvitaliz.dto.MedicalRecordResponse;
 import com.petvitaliz.dto.MessageResponse;
+import com.petvitaliz.dto.OccurrenceRequest;
 import com.petvitaliz.dto.PatientResponse;
+import com.petvitaliz.dto.RescheduleRequest;
 import com.petvitaliz.security.AuthenticatedUser;
 import com.petvitaliz.security.CookieService;
 import com.petvitaliz.security.TokenType;
 import com.petvitaliz.service.AppointmentService;
 import com.petvitaliz.service.EmployeeService;
+import com.petvitaliz.service.MedicalRecordService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -42,6 +47,7 @@ public class EmployeeController {
     private final EmployeeService employeeService;
     private final AppointmentService appointmentService;
     private final CookieService cookieService;
+    private final MedicalRecordService medicalRecordService;
 
     @GetMapping
     public EmployeeHomeResponse home(@AuthenticationPrincipal AuthenticatedUser employee) {
@@ -70,6 +76,47 @@ public class EmployeeController {
                                                    @RequestBody AppointmentStatusRequest request) {
         employeeService.updateAppointmentStatus(employee.id(), id, request);
         return new MessageResponse("Status atualizado com sucesso");
+    }
+
+    @PutMapping("/consultas/{id}/reagendar")
+    public Map<String, Object> reschedule(@AuthenticationPrincipal AuthenticatedUser employee,
+                                          @PathVariable Integer id,
+                                          @Valid @RequestBody RescheduleRequest request) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("mensagem", "Consulta reagendada com sucesso");
+        body.put("consulta", employeeService.reschedule(employee.id(), id, request));
+        return body;
+    }
+
+    @GetMapping("/prontuarios")
+    public Map<String, List<MedicalRecordResponse>> medicalRecords() {
+        return Map.of("prontuarios", medicalRecordService.listForStaff());
+    }
+
+    @GetMapping("/consultas/{id}/prontuario")
+    public Map<String, MedicalRecordResponse> medicalRecord(@PathVariable Integer id) {
+        return Map.of("prontuario", medicalRecordService.getForStaff(id));
+    }
+
+    @PutMapping("/consultas/{id}/prontuario")
+    public Map<String, Object> saveMedicalRecord(@AuthenticationPrincipal AuthenticatedUser employee,
+                                                 @PathVariable Integer id,
+                                                 @Valid @RequestBody MedicalRecordRequest request) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("mensagem", "Prontuário salvo com sucesso");
+        body.put("prontuario", medicalRecordService.save(employee.id(), employeeService.nameOf(employee.id()), id, request));
+        return body;
+    }
+
+    @PostMapping("/consultas/{id}/prontuario/ocorrencias")
+    public ResponseEntity<Map<String, Object>> addOccurrence(@AuthenticationPrincipal AuthenticatedUser employee,
+                                                             @PathVariable Integer id,
+                                                             @Valid @RequestBody OccurrenceRequest request) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("mensagem", "Ocorrência registrada no prontuário");
+        body.put("prontuario", medicalRecordService.addOccurrence(
+                employee.id(), employeeService.nameOf(employee.id()), id, request));
+        return ResponseEntity.status(HttpStatus.CREATED).body(body);
     }
 
     @PostMapping("/bater-ponto")

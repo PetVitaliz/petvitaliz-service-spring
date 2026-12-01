@@ -82,18 +82,35 @@ final class AppointmentRules {
     static AppointmentStatus targetStatus(String text) {
         return parseStatus(text)
                 .filter(status -> status != AppointmentStatus.WAITING)
-                .orElseThrow(() -> ApiException.badRequest("Status inválido. Use 'em_andamento' ou 'finalizado'"));
+                .orElseThrow(() -> ApiException.badRequest(
+                        "Status inválido. Use 'em_andamento', 'finalizado' ou 'cancelado'"));
     }
 
     static AppointmentStatus adminTargetStatus(String text) {
-        return parseStatus(text).orElseThrow(() ->
-                ApiException.badRequest("Status inválido. Use 'em_espera', 'em_andamento' ou 'finalizado'"));
+        return parseStatus(text).orElseThrow(() -> ApiException.badRequest(
+                "Status inválido. Use 'em_espera', 'em_andamento', 'finalizado' ou 'cancelado'"));
     }
 
     static void requireNotFinished(Appointment appointment) {
         if (appointment.getStatus() == AppointmentStatus.FINISHED) {
             throw ApiException.badRequest("Esta consulta já foi finalizada");
         }
+        if (appointment.getStatus() == AppointmentStatus.CANCELLED) {
+            throw ApiException.badRequest("Esta consulta foi cancelada");
+        }
+    }
+
+    static boolean startsEarly(Appointment appointment, AppointmentStatus target, LocalDateTime now) {
+        return target == AppointmentStatus.IN_PROGRESS
+                && appointment.getStatus() == AppointmentStatus.WAITING
+                && now.isBefore(startOf(appointment));
+    }
+
+    static void moveToNow(Appointment appointment, LocalDateTime now) {
+        String startTime = TimeParser.format(now.toLocalTime().withSecond(0).withNano(0));
+        appointment.setAppointmentDate(now.toLocalDate());
+        appointment.setStartTime(startTime);
+        appointment.setEndTime(endTime(startTime));
     }
 
     private static Optional<AppointmentStatus> parseStatus(String text) {
@@ -118,14 +135,10 @@ final class AppointmentRules {
 
     static void requireTransitionAllowed(Appointment appointment, AppointmentStatus target, LocalDateTime now) {
         requireNotFinished(appointment);
-        if (target == AppointmentStatus.IN_PROGRESS && now.isBefore(startOf(appointment))) {
-            throw ApiException.badRequest("Não é possível iniciar este atendimento antes do horário agendado ("
-                    + appointment.getStartTime() + ").");
-        }
         if (target == AppointmentStatus.FINISHED) {
             LocalDateTime end = endOf(appointment);
-            if (now.isBefore(end)) {
-                throw ApiException.badRequest("Você só pode encerrar este atendimento a partir de "
+            if (now.isBefore(end) && appointment.getStatus() != AppointmentStatus.IN_PROGRESS) {
+                throw ApiException.badRequest("Inicie o atendimento antes de concluir, ou aguarde até "
                         + appointment.getEndTime() + ".");
             }
             if (now.isAfter(end.plus(FINISH_TOLERANCE))) {
